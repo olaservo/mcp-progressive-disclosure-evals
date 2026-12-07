@@ -4,7 +4,7 @@ Measurements of the MCP working group's draft [Groups extension](https://github.
 
 ## Results
 
-One line per run or group of runs, with measured figures only. Each linked file in `docs/experiments/` opens with a card: a short table of what was compared, on which catalog and models, how it was measured, how to check it and what it cost, then the headline results and main limits. The setup, the tables, the notes and the full limits follow. The commands in the last column recompute the figures from `results/` without calling a model. The Check section of each experiment file has the full command. Shorthand is defined in [`docs/terms.md`](docs/terms.md).
+One line per run or group of runs, with measured figures only. Each linked file in `docs/experiments/` opens with a card: a short table of what was compared, on which catalog and models, how it was measured, how to check it and what it cost, then the headline results and main limits. The setup, the tables, the notes and the full limits follow. The commands in the last column recompute the figures from `results/` without calling a model. The Check section of each experiment file has the full command. Shorthand is defined in [`docs/terms.md`](docs/terms.md). To browse the cards, open [`docs/cards.html`](docs/cards.html) in a browser. It reads them from this repo on GitHub, from any `owner/repo@branch`, or from a local clone's `docs` folder.
 
 | Result | Details | Check |
 | :-- | :-- | :-- |

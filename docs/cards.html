@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Experiment cards</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 0; color: #222; background: #fff; }
+  header { padding: 12px 24px; border-bottom: 1px solid #ddd; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  header strong { margin-right: 12px; }
+  header input[type=text] { width: 26em; padding: 4px 6px; }
+  main { max-width: 960px; margin: 0 auto; padding: 16px 24px 64px; }
+  #status { color: #666; font-size: 13px; }
+  table { border-collapse: collapse; margin: 12px 0; font-size: 14px; }
+  th, td { border: 1px solid #ddd; padding: 4px 8px; vertical-align: top; text-align: left; }
+  th { background: #f4f4f4; }
+  table.card td:first-child { font-weight: 600; white-space: nowrap; background: #f8f8f8; }
+  #index td:first-child { white-space: nowrap; }
+  code { font-size: 13px; background: #f2f2f2; padding: 0 3px; border-radius: 3px; }
+  pre { background: #f4f4f4; padding: 8px 12px; overflow-x: auto; }
+  pre code { background: none; padding: 0; }
+  #filter { padding: 4px 6px; width: 20em; }
+  .details { border-top: 1px solid #ddd; margin-top: 24px; }
+  button { cursor: pointer; }
+  a { color: #0645ad; }
+</style>
+</head>
+<body>
+<header>
+  <strong>Experiment cards</strong>
+  <label>GitHub <input type="text" id="repo" spellcheck="false" title="owner/repo@branch"></label>
+  <button id="load">Load</button>
+  <span>or</span>
+  <label><button id="pick" type="button">Open local folder</button>
+    <input type="file" id="folder" webkitdirectory hidden></label>
+  <span id="status"></span>
+</header>
+<main id="view"></main>
+<script>
+// Reads the experiment files in docs/experiments/ and shows each file's card, with the rest behind a button.
+// Sources: a GitHub repo and branch, or a local folder (the repo's docs folder or docs/experiments).
+const DEFAULT_SRC = 'olaservo/mcp-progressive-disclosure-evals@main';
+let src = DEFAULT_SRC;
+let cards = [];   // { slug, path, title, date, question, card, details }
+
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const anchorId = (s) => s.toLowerCase().replace(/<[^>]+>/g, '').replace(/[^\w\- ]/g, '').trim().replace(/ /g, '-');
+const [repoOf, refOf] = [() => src.split('@')[0], () => src.split('@')[1] || 'main'];
+
+// Links to other experiment files stay in the viewer. Everything else opens on GitHub.
+function linkFor(href, base) {
+  if (/^[a-z]+:/i.test(href)) return href;
+  const [path, anchor] = href.split('#');
+  if (!path) return '#/' + base.split('/').pop().replace(/\.md$/, '') + (anchor ? ':' + anchor : '');
+  const full = new URL(path, 'https://x/' + base).pathname.slice(1);
+  const m = full.match(/^docs\/experiments\/([^/]+)\.md$/);
+  if (m) return '#/' + m[1] + (anchor ? ':' + anchor : '');
+  if (full === 'docs/results.md' && !anchor) return '#/';
+  const kind = full.endsWith('/') || !/\.[a-z0-9]+$/i.test(full) ? 'tree' : 'blob';
+  return `https://github.com/${repoOf()}/${kind}/${refOf()}/${full}${anchor ? '#' + anchor : ''}`;
+}
+
+function inline(s, base) {
+  const re = /`([^`]+)`|\[((?:[^\[\]`]|`[^`]*`)+)\]\(([^)\s]+)\)|\*\*(.+?)\*\*/g;
+  let out = '', last = 0, m;
+  while ((m = re.exec(s))) {
+    out += esc(s.slice(last, m.index));
+    if (m[1] !== undefined) out += '<code>' + esc(m[1]) + '</code>';
+    else if (m[2] !== undefined) {
+      const url = linkFor(m[3], base);
+      out += `<a href="${esc(url)}"${url.startsWith('#') ? '' : ' target="_blank" rel="noopener"'}>${inline(m[2], base)}</a>`;
+    } else out += '<strong>' + inline(m[4], base) + '</strong>';
+    last = re.lastIndex;
+  }
+  return out + esc(s.slice(last));
+}
+
+function table(rows, base, cls) {
+  const cells = (r) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+  const hasAlign = rows[1] && /^\|?\s*:?-+:?\s*\|/.test(rows[1]);
+  const align = hasAlign ? cells(rows[1]).map((c) => (c.endsWith(':') && !c.startsWith(':') ? ' style="text-align:right"' : '')) : [];
+  const head = cells(rows[0]);
+  let h = `<table${cls ? ` class="${cls}"` : ''}>`;
+  if (hasAlign && head.some(Boolean)) h += '<thead><tr>' + head.map((c, i) => `<th${align[i] || ''}>${inline(c, base)}</th>`).join('') + '</tr></thead>';
+  for (const r of rows.slice(hasAlign ? 2 : 0)) h += '<tr>' + cells(r).map((c, i) => `<td${align[i] || ''}>${inline(c, base)}</td>`).join('') + '</tr>';
+  return h + '</table>';
+}
+
+function list(lines, base) {
+  const items = [];
+  for (const l of lines) {
+    const m = l.match(/^(\s*)([-*]|\d+\.)\s+(.*)$/);
+    if (m) items.push({ ind: m[1].length, ord: /\d/.test(m[2]), start: parseInt(m[2]), text: m[3] });
+    else if (items.length) items[items.length - 1].text += ' ' + l.trim();
+  }
+  let pos = 0;
+  const build = (ind) => {
+    const first = items[pos], tag = first.ord ? 'ol' : 'ul';
+    let h = `<${tag}${first.ord && first.start > 1 ? ` start="${first.start}"` : ''}>`;
+    while (pos < items.length && items[pos].ind === ind) {
+      const it = items[pos++];
+      h += '<li>' + inline(it.text, base);
+      if (pos < items.length && items[pos].ind > ind) h += build(items[pos].ind);
+      h += '</li>';
+    }
+    return h + `</${tag}>`;
+  };
+  let out = '';
+  while (pos < items.length) out += build(items[pos].ind);
+  return out;
+}
+
+const isItem = (l) => /^\s*([-*]|\d+\.)\s/.test(l);
+
+// A small Markdown renderer for what these files use: headings, tables, lists, code blocks, quotes, paragraphs.
+function md(text, base, firstTableClass) {
+  const L = text.replace(/\r/g, '').split('\n');
+  let i = 0, h = '', tableClass = firstTableClass;
+  while (i < L.length) {
+    const l = L[i];
+    let m;
+    if (!l.trim()) { i++; continue; }
+    if (l.startsWith('```')) {
+      const buf = [];
+      i++;
+      while (i < L.length && !L[i].startsWith('```')) buf.push(L[i++]);
+      h += '<pre><code>' + esc(buf.join('\n')) + '</code></pre>';
+      i++;
+    } else if ((m = l.match(/^(#{1,6})\s+(.*)$/))) {
+      h += `<h${m[1].length} id="${esc(anchorId(m[2]))}">${inline(m[2], base)}</h${m[1].length}>`;
+      i++;
+    } else if (l.trimStart().startsWith('|')) {
+      const rows = [];
+      while (i < L.length && L[i].trimStart().startsWith('|')) rows.push(L[i++]);
+      h += table(rows, base, tableClass);
+      tableClass = '';
+    } else if (isItem(l)) {
+      const buf = [];
+      while (i < L.length && (isItem(L[i]) || (L[i].trim() && /^\s/.test(L[i])))) buf.push(L[i++]);
+      h += list(buf, base);
+    } else if (l.startsWith('>')) {
+      const buf = [];
+      while (i < L.length && L[i].startsWith('>')) buf.push(L[i++].replace(/^>\s?/, ''));
+      h += '<blockquote>' + md(buf.join('\n'), base) + '</blockquote>';
+    } else {
+      const buf = [];
+      while (i < L.length && L[i].trim() && !/^(#{1,6}\s|```|\||>)/.test(L[i].trimStart()) && !isItem(L[i])) buf.push(L[i++]);
+      h += '<p>' + inline(buf.join(' '), base) + '</p>';
+    }
+  }
+  return h;
+}
+
+function parse(path, text) {
+  text = text.replace(/\r/g, '');
+  const slug = path.split('/').pop().replace(/\.md$/, '');
+  const title = (text.match(/^# (.*)$/m) || [, slug])[1];
+  const cardAt = text.search(/^## Card\s*$/m), detailsAt = text.search(/^## Details\s*$/m);
+  const card = cardAt < 0 ? '' : text.slice(text.indexOf('\n', cardAt) + 1, detailsAt < 0 ? undefined : detailsAt);
+  const details = detailsAt < 0 ? (cardAt < 0 ? text.replace(/^# .*\n/, '') : '') : text.slice(text.indexOf('\n', detailsAt) + 1);
+  const question = (card.match(/^\| Question \| (.*) \|\s*$/m) || [, ''])[1];
+  return { slug, path, title, date: slug.slice(0, 10), question, card, details, text };
+}
+
+async function loadGitHub() {
+  const [repo, ref] = [repoOf(), refOf()];
+  const res = await fetch(`https://api.github.com/repos/${repo}/contents/docs/experiments?ref=${encodeURIComponent(ref)}`);
+  if (!res.ok) throw new Error(`GitHub listing failed: ${res.status} ${res.statusText}`);
+  const files = (await res.json()).filter((f) => f.name.endsWith('.md'));
+  return Promise.all(files.map(async (f) => {
+    const r = await fetch(`https://raw.githubusercontent.com/${repo}/${ref}/docs/experiments/${f.name}`);
+    if (!r.ok) throw new Error(`${f.name}: ${r.status}`);
+    return parse('docs/experiments/' + f.name, await r.text());
+  }));
+}
+
+async function loadFolder(fileList) {
+  const files = [...fileList].filter((f) => /(^|\/)experiments\/[^/]+\.md$/.test(f.webkitRelativePath));
+  if (!files.length) throw new Error('No experiments/*.md files in that folder. Pick the repo\'s docs folder or docs/experiments.');
+  return Promise.all(files.map(async (f) => parse('docs/experiments/' + f.name, await f.text())));
+}
+
+function showIndex() {
+  const view = document.getElementById('view');
+  view.innerHTML = `<p><input id="filter" type="search" placeholder="Filter cards"></p>
+    <table id="index"><thead><tr><th>Date</th><th>Experiment</th><th>Question</th></tr></thead><tbody>${
+    cards.map((c) => `<tr data-text="${esc((c.title + ' ' + c.card).toLowerCase())}"><td>${c.date}</td><td><a href="#/${c.slug}">${esc(c.title.replace(/, \d{4}-\d\d-\d\d$/, ''))}</a></td><td>${inline(c.question, c.path)}</td></tr>`).join('')
+  }</tbody></table>`;
+  document.getElementById('filter').addEventListener('input', (e) => {
+    const q = e.target.value.toLowerCase();
+    for (const tr of view.querySelectorAll('#index tbody tr')) tr.hidden = !tr.dataset.text.includes(q);
+  });
+}
+
+function showCard(slug, anchor) {
+  const c = cards.find((x) => x.slug === slug);
+  const view = document.getElementById('view');
+  if (!c) { view.innerHTML = `<p>No card named ${esc(slug)}. <a href="#/">All cards</a></p>`; return; }
+  const i = cards.indexOf(c), prev = cards[i - 1], next = cards[i + 1];
+  const nav = `<p><a href="#/">All cards</a>${prev ? ` · <a href="#/${prev.slug}">Previous</a>` : ''}${next ? ` · <a href="#/${next.slug}">Next</a>` : ''}${
+    src ? ` · <a href="https://github.com/${repoOf()}/blob/${refOf()}/${c.path}" target="_blank" rel="noopener">On GitHub</a>` : ''}</p>`;
+  view.innerHTML = nav + `<h1>${inline(c.title, c.path)}</h1>` + (c.card ? md(c.card, c.path, 'card') : '<p>This file has no card.</p>') +
+    (c.details.trim() ? `<div class="details"><p><button id="more">Show details</button></p><div id="rest" hidden>${md(c.details, c.path)}</div></div>` : '');
+  const more = document.getElementById('more');
+  const open = () => { document.getElementById('rest').hidden = false; more.textContent = 'Hide details'; };
+  if (more) more.addEventListener('click', () => {
+    const rest = document.getElementById('rest');
+    if (rest.hidden) open(); else { rest.hidden = true; more.textContent = 'Show details'; }
+  });
+  if (anchor) {
+    const el = document.getElementById(anchor);
+    if (el) { if (more && el.closest('#rest')) open(); el.scrollIntoView(); }
+  } else window.scrollTo(0, 0);
+}
+
+function route() {
+  if (!cards.length) return;
+  const [slug, anchor] = decodeURIComponent(location.hash.replace(/^#\/?/, '')).split(':');
+  if (slug) showCard(slug, anchor); else showIndex();
+}
+
+async function load(how, arg) {
+  const status = document.getElementById('status');
+  status.textContent = 'Loading...';
+  try {
+    cards = (how === 'folder' ? await loadFolder(arg) : await loadGitHub()).sort((a, b) => a.slug.localeCompare(b.slug));
+    status.textContent = `${how === 'folder' ? 'Local folder' : src}: ${cards.length} files`;
+    route();
+  } catch (e) {
+    status.textContent = e.message;
+  }
+}
+
+if (typeof document !== 'undefined') {
+  const params = new URLSearchParams(location.search);
+  src = params.get('src') || DEFAULT_SRC;
+  const box = document.getElementById('repo');
+  box.value = src;
+  document.getElementById('load').addEventListener('click', () => {
+    src = box.value.trim() || DEFAULT_SRC;
+    history.replaceState(null, '', '?src=' + encodeURIComponent(src) + location.hash);
+    load('github');
+  });
+  box.addEventListener('keydown', (e) => { if (e.key === 'Enter') document.getElementById('load').click(); });
+  document.getElementById('pick').addEventListener('click', () => document.getElementById('folder').click());
+  document.getElementById('folder').addEventListener('change', (e) => { if (e.target.files.length) load('folder', e.target.files); });
+  window.addEventListener('hashchange', route);
+  load('github');
+}
+</script>
+</body>
+</html>
